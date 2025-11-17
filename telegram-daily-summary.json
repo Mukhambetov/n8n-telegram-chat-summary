@@ -1,5 +1,5 @@
 {
-  "name": "Telegram Daily Summary",
+  "name": "Telegram Daily Summary (Enhanced)",
   "nodes": [
     {
       "parameters": {
@@ -7,65 +7,122 @@
           "interval": [
             {
               "field": "cronExpression",
-              "expression": "15 9 * * *"
+              "expression": "15 3 * * *"
             }
           ]
         }
       },
       "id": "cron-trigger-node",
-      "name": "Schedule Daily at 9:15 AM",
+      "name": "Schedule Daily at 9:15 AM UTC+6",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
-      "position": [
-        240,
-        300
-      ],
-      "webhookId": "cron-daily-summary"
+      "position": [240, 300],
+      "webhookId": "cron-daily-summary",
+      "notes": "Runs at 03:15 UTC = 09:15 Asia/Almaty (UTC+6)"
     },
     {
       "parameters": {
-        "jsCode": "// Вычисляем временной диапазон для предыдущего дня\nconst now = new Date();\nconst yesterday = new Date(now);\nyesterday.setDate(yesterday.getDate() - 1);\n\n// Начало предыдущего дня (00:00:00)\nconst startOfYesterday = new Date(yesterday);\nstartOfYesterday.setHours(0, 0, 0, 0);\n\n// Конец предыдущего дня (23:59:59)\nconst endOfYesterday = new Date(yesterday);\nendOfYesterday.setHours(23, 59, 59, 999);\n\n// Unix timestamp для Telegram API\nconst startTimestamp = Math.floor(startOfYesterday.getTime() / 1000);\nconst endTimestamp = Math.floor(endOfYesterday.getTime() / 1000);\n\nreturn {\n  startTimestamp,\n  endTimestamp,\n  dateFormatted: yesterday.toISOString().split('T')[0],\n  startDate: startOfYesterday.toISOString(),\n  endDate: endOfYesterday.toISOString()\n};"
+        "jsCode": "// Вычисляем временной диапазон: с 09:15 предыдущего дня по 09:15 текущего дня (UTC+6)\nconst ALMATY_OFFSET = 6; // UTC+6\n\n// Текущее время в UTC\nconst nowUTC = new Date();\n\n// Конвертируем в время Алматы\nconst nowAlmaty = new Date(nowUTC.getTime() + ALMATY_OFFSET * 60 * 60 * 1000);\n\n// Устанавливаем время на 09:15 текущего дня (конец периода)\nconst endAlmaty = new Date(nowAlmaty);\nendAlmaty.setHours(9, 15, 0, 0);\n\n// Устанавливаем время на 09:15 предыдущего дня (начало периода)\nconst startAlmaty = new Date(endAlmaty);\nstartAlmaty.setDate(startAlmaty.getDate() - 1);\n\n// Конвертируем обратно в UTC для Telegram API\nconst startUTC = new Date(startAlmaty.getTime() - ALMATY_OFFSET * 60 * 60 * 1000);\nconst endUTC = new Date(endAlmaty.getTime() - ALMATY_OFFSET * 60 * 60 * 1000);\n\n// Unix timestamp для Telegram API\nconst startTimestamp = Math.floor(startUTC.getTime() / 1000);\nconst endTimestamp = Math.floor(endUTC.getTime() / 1000);\n\n// Парсим список групп\nconst groupIds = ($env.TELEGRAM_GROUP_IDS || '')\n  .split(',')\n  .map(id => id.trim())\n  .filter(id => id);\n\nreturn {\n  startTimestamp,\n  endTimestamp,\n  startDate: startAlmaty.toISOString(),\n  endDate: endAlmaty.toISOString(),\n  dateFormatted: startAlmaty.toISOString().split('T')[0],\n  groupIds,\n  totalGroups: groupIds.length\n};"
       },
       "id": "calculate-time-range-node",
-      "name": "Calculate Time Range",
+      "name": "Calculate Time Range & Parse Groups",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [
-        460,
-        300
-      ]
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "split-groups-node",
+      "name": "Split Into Groups",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [680, 300],
+      "notes": "Creates separate execution path for each group"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Получаем данные из предыдущего узла\nconst data = $input.first().json;\nconst currentGroupId = data.groupIds[$itemIndex];\n\nreturn {\n  ...data,\n  currentGroupId,\n  currentGroupIndex: $itemIndex\n};"
+      },
+      "id": "set-current-group-node",
+      "name": "Set Current Group",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
     },
     {
       "parameters": {
         "authentication": "generic",
         "genericAuthType": "httpHeaderAuth",
         "requestMethod": "POST",
-        "url": "https://api.telegram.org/bot{{ $env.TELEGRAM_BOT_TOKEN }}/getUpdates",
+        "url": "=https://api.telegram.org/bot{{ $env.TELEGRAM_BOT_TOKEN }}/getChat",
         "jsonParameters": true,
         "options": {},
-        "bodyParametersJson": "={\n  \"offset\": -100,\n  \"limit\": 100\n}"
+        "bodyParametersJson": "={\n  \"chat_id\": \"{{ $json.currentGroupId }}\"\n}"
       },
-      "id": "get-channel-updates-node",
-      "name": "Get Channel Updates",
+      "id": "get-chat-info-node",
+      "name": "Get Chat Info",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [
-        680,
-        300
-      ]
+      "position": [1120, 300],
+      "notes": "Get chat username for message links"
     },
     {
       "parameters": {
-        "jsCode": "// Фильтруем и форматируем сообщения из Telegram каналов\nconst items = $input.all();\nconst startTimestamp = items[0].json.startTimestamp;\nconst endTimestamp = items[0].json.endTimestamp;\n\n// ID каналов для мониторинга (можно указать несколько через запятую)\nconst channelIds = ($env.TELEGRAM_CHANNEL_IDS || '').split(',').map(id => id.trim()).filter(id => id);\n\nconst messages = [];\n\n// Обрабатываем данные из Telegram\nif (items[1]?.json?.result) {\n  const updates = items[1].json.result;\n  \n  for (const update of updates) {\n    const message = update.message || update.channel_post;\n    \n    if (!message) continue;\n    \n    // Проверяем временной диапазон\n    if (message.date < startTimestamp || message.date > endTimestamp) {\n      continue;\n    }\n    \n    // Проверяем, что сообщение из нужного канала (если указаны каналы)\n    if (channelIds.length > 0) {\n      const chatId = message.chat.id.toString();\n      if (!channelIds.includes(chatId)) {\n        continue;\n      }\n    }\n    \n    messages.push({\n      date: new Date(message.date * 1000).toISOString(),\n      chat: message.chat.title || message.chat.username || 'Unknown',\n      chatId: message.chat.id,\n      text: message.text || message.caption || '[Media message]',\n      from: message.from?.username || message.from?.first_name || 'Unknown',\n      messageId: message.message_id\n    });\n  }\n}\n\n// Сортируем по дате\nmessages.sort((a, b) => new Date(a.date) - new Date(b.date));\n\n// Форматируем для отправки в ChatGPT\nconst formattedText = messages.map((msg, index) => {\n  const time = new Date(msg.date).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });\n  return `[${time}] ${msg.chat} - ${msg.from}: ${msg.text}`;\n}).join('\\n\\n');\n\nreturn {\n  messages,\n  formattedText,\n  totalMessages: messages.length,\n  dateFormatted: items[0].json.dateFormatted\n};"
+        "authentication": "generic",
+        "genericAuthType": "httpHeaderAuth",
+        "requestMethod": "POST",
+        "url": "=https://api.telegram.org/bot{{ $env.TELEGRAM_BOT_TOKEN }}/getUpdates",
+        "jsonParameters": true,
+        "options": {},
+        "bodyParametersJson": "={\n  \"offset\": -100,\n  \"limit\": 100,\n  \"allowed_updates\": [\"message\", \"channel_post\"]\n}"
+      },
+      "id": "get-messages-node",
+      "name": "Get Messages (getUpdates)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1340, 300],
+      "notes": "NOTE: getUpdates is limited. For production, use webhook + database approach"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Фильтруем и обрабатываем сообщения для текущей группы\nconst items = $input.all();\n\n// Данные из предыдущих узлов\nconst timeData = items[0].json;\nconst chatInfo = items[1].json?.result || {};\nconst updatesData = items[2].json?.result || [];\n\nconst currentGroupId = timeData.currentGroupId;\nconst startTimestamp = timeData.startTimestamp;\nconst endTimestamp = timeData.endTimestamp;\n\nconst chatUsername = chatInfo.username || null;\nconst chatTitle = chatInfo.title || 'Unknown Chat';\nconst chatType = chatInfo.type || 'unknown';\n\n// Извлекаем numeric ID для приватных чатов (формат: -100xxxxxxxxxx)\nlet numericChatId = null;\nif (currentGroupId.toString().startsWith('-100')) {\n  numericChatId = currentGroupId.toString().substring(4); // Убираем -100\n}\n\nconst messages = [];\n\n// Обрабатываем обновления\nfor (const update of updatesData) {\n  const message = update.message || update.channel_post;\n  \n  if (!message) continue;\n  \n  // Фильтр: только сообщения из текущей группы\n  if (message.chat.id.toString() !== currentGroupId.toString()) {\n    continue;\n  }\n  \n  // Фильтр: временной диапазон\n  if (message.date < startTimestamp || message.date > endTimestamp) {\n    continue;\n  }\n  \n  // Исключаем системные сообщения\n  if (message.new_chat_members || \n      message.left_chat_member || \n      message.new_chat_title ||\n      message.new_chat_photo) {\n    continue;\n  }\n  \n  // Исключаем сообщения от ботов (опционально)\n  if (message.from?.is_bot && message.from.username !== 'GroupAnonymousBot') {\n    continue;\n  }\n  \n  // Формируем ссылку на сообщение\n  let messageLink = null;\n  if (chatUsername) {\n    // Публичный канал/группа\n    messageLink = `https://t.me/${chatUsername}/${message.message_id}`;\n  } else if (numericChatId) {\n    // Приватная группа\n    messageLink = `https://t.me/c/${numericChatId}/${message.message_id}`;\n  }\n  \n  const messageText = message.text || message.caption || '[Media message]';\n  const authorName = message.from?.first_name || \n                     message.from?.username || \n                     'Unknown';\n  \n  messages.push({\n    message_id: message.message_id,\n    channel_id: currentGroupId,\n    channel_name: chatTitle,\n    channel_username: chatUsername,\n    text: messageText,\n    author: authorName,\n    timestamp: new Date(message.date * 1000).toISOString(),\n    message_link: messageLink\n  });\n}\n\n// Сортируем по времени\nmessages.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));\n\nreturn {\n  messages,\n  totalMessages: messages.length,\n  chatTitle,\n  chatUsername,\n  chatType,\n  currentGroupId,\n  dateFormatted: timeData.dateFormatted,\n  startDate: timeData.startDate,\n  endDate: timeData.endDate\n};"
       },
       "id": "filter-format-messages-node",
-      "name": "Filter and Format Messages",
+      "name": "Filter, Format & Generate Links",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [
-        900,
-        300
-      ]
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.totalMessages }}",
+              "operation": "larger",
+              "value2": 0
+            }
+          ]
+        }
+      },
+      "id": "check-messages-exist-node",
+      "name": "Has Messages?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1780, 300],
+      "notes": "Skip groups with no messages"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Подготовка данных для ChatGPT с включением ссылок\nconst data = $input.first().json;\nconst messages = data.messages || [];\n\n// Формируем JSON для передачи в ChatGPT\nconst messagesJson = JSON.stringify(messages, null, 2);\n\n// Формируем текстовое представление для промпта (если ChatGPT не может парсить JSON)\nconst messagesText = messages.map((msg, index) => {\n  const time = new Date(msg.timestamp).toLocaleTimeString('ru-RU', { \n    hour: '2-digit', \n    minute: '2-digit' \n  });\n  return `[${time}] ${msg.author}: ${msg.text}\\nСсылка: ${msg.message_link || 'N/A'}`;\n}).join('\\n\\n');\n\nreturn {\n  ...data,\n  messagesJson,\n  messagesText\n};"
+      },
+      "id": "prepare-chatgpt-data-node",
+      "name": "Prepare Data for ChatGPT",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2000, 220]
     },
     {
       "parameters": {
@@ -88,29 +145,24 @@
         },
         "jsonParameters": true,
         "options": {},
-        "bodyParametersJson": "={\n  \"model\": \"gpt-4o-mini\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"Ты - помощник, который создает краткие и информативные саммари из сообщений в каналах разработчиков. Твоя задача - выделить ключевые темы, важные обсуждения, проблемы и решения. Структурируй саммари по категориям: важные новости, обсуждения, проблемы/решения, полезные ссылки.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Создай краткое саммари следующих сообщений за {{ $json.dateFormatted }}. Всего сообщений: {{ $json.totalMessages }}.\\n\\nСообщения:\\n{{ $json.formattedText }}\\n\\nСоздай структурированное саммари на русском языке с выделением основных тем и важных моментов.\"\n    }\n  ],\n  \"temperature\": 0.7,\n  \"max_tokens\": 2000\n}"
+        "bodyParametersJson": "={\n  \"model\": \"gpt-4o-mini\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"Ты - помощник, который создает краткие и информативные саммари из сообщений в Telegram каналах разработки. Твоя задача - выделить ключевые решения, проблемы, завершенные работы и action items. Важно: для каждого пункта ОБЯЗАТЕЛЬНО добавляй ссылку на соответствующее сообщение из предоставленных данных.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Создай краткое резюме на русском языке активности в канале '{{ $json.chatTitle }}' за период с {{ $json.startDate }} по {{ $json.endDate }}.\\n\\nСтруктурируй результат по секциям:\\n- **Ключевые решения и обсуждения**\\n- **Выявленные проблемы**\\n- **Завершённые работы**\\n- **Action items**\\n\\nТребования:\\n1. Для каждого пункта добавь ссылку в формате [подробнее](url) используя message_link из данных\\n2. Максимум 3-4 пункта на секцию\\n3. Максимум 1000 символов\\n4. Используй Telegram Markdown для форматирования\\n5. Если в секции нет релевантной информации, напиши \\\"Нет данных\\\"\\n\\nВсего сообщений: {{ $json.totalMessages }}\\n\\nДанные сообщений (JSON):\\n{{ $json.messagesJson }}\"\n    }\n  ],\n  \"temperature\": 0.7,\n  \"max_tokens\": 1500\n}"
       },
       "id": "chatgpt-summarize-node",
-      "name": "ChatGPT Summarize",
+      "name": "ChatGPT Summarize with Links",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [
-        1120,
-        300
-      ]
+      "position": [2220, 220],
+      "notes": "Using gpt-4o-mini (gpt-4.5-mini not available yet)"
     },
     {
       "parameters": {
-        "jsCode": "// Извлекаем текст саммари из ответа ChatGPT\nconst items = $input.all();\nconst chatgptResponse = items[0].json;\n\nlet summary = 'Не удалось создать саммари';\n\nif (chatgptResponse?.choices?.[0]?.message?.content) {\n  summary = chatgptResponse.choices[0].message.content;\n}\n\nconst dateFormatted = items[0].json.dateFormatted || new Date().toISOString().split('T')[0];\nconst totalMessages = items[0].json.totalMessages || 0;\n\n// Форматируем финальное сообщение\nconst finalMessage = `📊 *Саммари за ${dateFormatted}*\\n` +\n  `📝 Обработано сообщений: ${totalMessages}\\n\\n` +\n  `${summary}\\n\\n` +\n  `_Автоматически сгенерировано n8n + ChatGPT 4o-mini_`;\n\nreturn {\n  summary,\n  finalMessage,\n  dateFormatted,\n  totalMessages\n};"
+        "jsCode": "// Извлекаем саммари и форматируем финальное сообщение\nconst items = $input.all();\nconst data = items[0].json;\nconst chatgptResponse = items[0].json;\n\nlet summary = 'Не удалось создать саммари';\n\nif (chatgptResponse?.choices?.[0]?.message?.content) {\n  summary = chatgptResponse.choices[0].message.content;\n}\n\nconst dateFormatted = data.dateFormatted || new Date().toISOString().split('T')[0];\nconst totalMessages = data.totalMessages || 0;\nconst chatTitle = data.chatTitle || 'Unknown Chat';\n\n// Форматируем финальное сообщение для отправки в Telegram\nconst finalMessage = `📊 *Саммари для \"${chatTitle}\"*\\n` +\n  `📅 Дата: ${dateFormatted}\\n` +\n  `📝 Обработано сообщений: ${totalMessages}\\n\\n` +\n  `${summary}\\n\\n` +\n  `_Автоматически сгенерировано n8n + ChatGPT_`;\n\nreturn {\n  summary,\n  finalMessage,\n  chatTitle,\n  currentGroupId: data.currentGroupId,\n  dateFormatted,\n  totalMessages\n};"
       },
-      "id": "format-summary-node",
+      "id": "format-final-summary-node",
       "name": "Format Final Summary",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
-      "position": [
-        1340,
-        300
-      ]
+      "position": [2440, 220]
     },
     {
       "parameters": {
@@ -120,64 +172,144 @@
         "url": "https://api.telegram.org/bot{{ $env.TELEGRAM_BOT_TOKEN }}/sendMessage",
         "jsonParameters": true,
         "options": {},
-        "bodyParametersJson": "={\n  \"chat_id\": \"{{ $env.TELEGRAM_DESTINATION_CHAT_ID }}\",\n  \"text\": \"{{ $json.finalMessage }}\",\n  \"parse_mode\": \"Markdown\"\n}"
+        "bodyParametersJson": "={\n  \"chat_id\": \"{{ $json.currentGroupId }}\",\n  \"text\": {{ $json.finalMessage }},\n  \"parse_mode\": \"Markdown\",\n  \"disable_web_page_preview\": true\n}"
       },
-      "id": "send-summary-telegram-node",
-      "name": "Send Summary to Telegram",
+      "id": "send-to-same-group-node",
+      "name": "Send Summary to Same Group",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [
-        1560,
-        300
-      ]
+      "position": [2660, 220],
+      "notes": "Sends summary back to the same group it was collected from"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Логируем успешную отправку\nconst data = $input.first().json;\n\nconsole.log(`✅ Summary sent to group: ${data.chatTitle} (${data.currentGroupId})`);\n\nreturn {\n  success: true,\n  groupId: data.currentGroupId,\n  groupTitle: data.chatTitle,\n  messagesProcessed: data.totalMessages,\n  timestamp: new Date().toISOString()\n};"
+      },
+      "id": "log-success-node",
+      "name": "Log Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2880, 220]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Логируем пропуск группы без сообщений\nconst data = $input.first().json;\n\nconsole.log(`ℹ️  Skipped group: ${data.chatTitle} (${data.currentGroupId}) - no messages in time range`);\n\nreturn {\n  skipped: true,\n  groupId: data.currentGroupId,\n  groupTitle: data.chatTitle,\n  reason: 'No messages in time range',\n  timestamp: new Date().toISOString()\n};"
+      },
+      "id": "log-skip-node",
+      "name": "Log Skip (No Messages)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2000, 380]
     }
   ],
   "connections": {
-    "Schedule Daily at 9:15 AM": {
+    "Schedule Daily at 9:15 AM UTC+6": {
       "main": [
         [
           {
-            "node": "Calculate Time Range",
+            "node": "Calculate Time Range & Parse Groups",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Calculate Time Range": {
+    "Calculate Time Range & Parse Groups": {
       "main": [
         [
           {
-            "node": "Get Channel Updates",
+            "node": "Split Into Groups",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Get Channel Updates": {
+    "Split Into Groups": {
       "main": [
         [
           {
-            "node": "Filter and Format Messages",
+            "node": "Set Current Group",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Filter and Format Messages": {
+    "Set Current Group": {
       "main": [
         [
           {
-            "node": "ChatGPT Summarize",
+            "node": "Get Chat Info",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "ChatGPT Summarize": {
+    "Get Chat Info": {
+      "main": [
+        [
+          {
+            "node": "Get Messages (getUpdates)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Messages (getUpdates)": {
+      "main": [
+        [
+          {
+            "node": "Filter, Format & Generate Links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter, Format & Generate Links": {
+      "main": [
+        [
+          {
+            "node": "Has Messages?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Messages?": {
+      "main": [
+        [
+          {
+            "node": "Prepare Data for ChatGPT",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Skip (No Messages)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Data for ChatGPT": {
+      "main": [
+        [
+          {
+            "node": "ChatGPT Summarize with Links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ChatGPT Summarize with Links": {
       "main": [
         [
           {
@@ -192,7 +324,18 @@
       "main": [
         [
           {
-            "node": "Send Summary to Telegram",
+            "node": "Send Summary to Same Group",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Summary to Same Group": {
+      "main": [
+        [
+          {
+            "node": "Log Success",
             "type": "main",
             "index": 0
           }
@@ -201,11 +344,34 @@
     }
   },
   "settings": {
-    "executionOrder": "v1"
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
   },
   "staticData": null,
-  "tags": [],
+  "tags": [
+    {
+      "createdAt": "2025-11-17T00:00:00.000Z",
+      "updatedAt": "2025-11-17T00:00:00.000Z",
+      "id": "1",
+      "name": "telegram"
+    },
+    {
+      "createdAt": "2025-11-17T00:00:00.000Z",
+      "updatedAt": "2025-11-17T00:00:00.000Z",
+      "id": "2",
+      "name": "chatgpt"
+    },
+    {
+      "createdAt": "2025-11-17T00:00:00.000Z",
+      "updatedAt": "2025-11-17T00:00:00.000Z",
+      "id": "3",
+      "name": "automation"
+    }
+  ],
   "triggerCount": 1,
-  "updatedAt": "2025-11-17T00:00:00.000Z",
-  "versionId": "1"
+  "updatedAt": "2025-11-17T04:45:00.000Z",
+  "versionId": "2.0"
 }
